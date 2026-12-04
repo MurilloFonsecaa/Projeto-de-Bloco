@@ -145,6 +145,43 @@ python -m unittest discover -s tests -v
 
 ---
 
+## Rodando de novo (depois da primeira vez)
+
+Não precisa repetir a instalação. Clonar o repositório, criar a rede, criar o venv, instalar as dependências e criar o `.env` são passos de uma vez só. Nas próximas vezes:
+
+### 1. Subir o backend
+
+Os contêineres já existem, então basta iniciá-los (o Postgres primeiro):
+
+```bash
+docker start nexo-postgres nexo-api
+```
+
+Se estiver usando WSL, abra o Docker Desktop antes. Confira com `docker logs -f nexo-api` e espere a linha "Started ... in X seconds". Os dados continuam no banco e o Maven não baixa tudo de novo.
+
+### 2. Ativar o ambiente virtual
+
+Na pasta `AT/`:
+
+```bash
+source venv/bin/activate
+```
+
+### 3. Rodar o agente
+
+```bash
+cd src
+python -m at.main
+```
+
+### Quando refazer algo
+
+- **Depois de `docker rm`:** refaça os passos 3 e 4 da Parte 1 (`docker run` do Postgres e da API).
+- **Depois de mudar o `requirements.txt`:** rode `pip install -r requirements.txt` de novo.
+- **Para parar tudo no fim:** `docker stop nexo-api nexo-postgres`.
+
+---
+
 ## Problemas comuns
 
 | Sintoma | Causa provável |
