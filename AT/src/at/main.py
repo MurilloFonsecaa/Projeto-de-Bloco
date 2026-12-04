@@ -1,17 +1,12 @@
-import os, asyncio
+import asyncio
+import os
+
 from dotenv import load_dotenv
 from openai import AsyncOpenAI
-from agents import (
-    Agent,
-    Runner,
-    OpenAIChatCompletionsModel,
-    set_tracing_disabled,
-)
 
 from .agent import conversar
 
 load_dotenv()
-set_tracing_disabled(True)  # sem tracing para a OpenAI
 
 
 async def _executar() -> None:

@@ -1,5 +1,8 @@
 """Ferramentas do agente, alinhadas à API do backend Nexo (/api/v1)."""
+from collections.abc import Callable
 from datetime import date
+from decimal import Decimal, InvalidOperation
+from typing import Any
 
 from . import nexo
 
@@ -18,11 +21,16 @@ CATEGORIAS = [
 _DATA = {"type": "string", "description": "Formato AAAA-MM-DD"}
 
 
-def _erro(resp) -> bool:
+def _erro(resp: Any) -> bool:
     return isinstance(resp, dict) and "erro" in resp
 
 
-async def _listar(caminho: str, params: dict, limite):
+def _decimal(valor: Any) -> Decimal:
+    """Converte via str() para não herdar a imprecisão binária do float."""
+    return Decimal(str(valor))
+
+
+async def _listar(caminho: str, params: dict, limite: int | None) -> dict:
     """Percorre as páginas do backend; soma tudo em Python e devolve só `limite` itens."""
     limite = max(1, min(int(limite or LIMITE_PAGINA), LIMITE_PAGINA))
     itens, pagina = [], 0
@@ -34,62 +42,131 @@ async def _listar(caminho: str, params: dict, limite):
         if resp.get("last", True):
             break
         pagina += 1
+    total = sum((_decimal(i.get("valor", 0)) for i in itens), Decimal("0"))
     return {
         "quantidade": len(itens),
-        "total_valor": round(sum(float(i.get("valor", 0)) for i in itens), 2),
+        "total_valor": float(total.quantize(Decimal("0.01"))),
         "itens": itens[:limite],
         "truncado": len(itens) > limite,
     }
 
 
 # ---------- consultas ----------
-async def resumo_financeiro(data_inicio=None, data_fim=None):
+async def resumo_financeiro(data_inicio: str | None = None,
+                            data_fim: str | None = None) -> Any:
     return await nexo.get("/relatorios/financeiro/resumo",
                           {"dataInicio": data_inicio, "dataFim": data_fim})
 
 
-async def despesas_por_categoria(data_inicio=None, data_fim=None):
+async def despesas_por_categoria(data_inicio: str | None = None,
+                                 data_fim: str | None = None) -> Any:
     return await nexo.get("/relatorios/financeiro/despesas-por-categoria",
                           {"dataInicio": data_inicio, "dataFim": data_fim})
 
 
-async def maiores_despesas(data_inicio=None, data_fim=None, limite=5):
+async def maiores_despesas(data_inicio: str | None = None, data_fim: str | None = None,
+                           limite: int = 5) -> Any:
     limite = max(1, min(int(limite or 5), LIMITE_PAGINA))
     return await nexo.get("/relatorios/financeiro/maiores-despesas",
                           {"dataInicio": data_inicio, "dataFim": data_fim, "limite": limite})
 
 
-async def buscar_lancamentos(data_inicio=None, data_fim=None, categoria=None, tipo=None,
-                             valor_minimo=None, valor_maximo=None, limite=LIMITE_PAGINA):
+async def buscar_lancamentos(data_inicio: str | None = None, data_fim: str | None = None,
+                             categoria: str | None = None, tipo: str | None = None,
+                             valor_minimo: float | None = None,
+                             valor_maximo: float | None = None,
+                             limite: int = LIMITE_PAGINA) -> dict:
     return await _listar("/lancamentos", {
         "dataInicio": data_inicio, "dataFim": data_fim, "categoria": categoria,
         "tipo": tipo, "valorMinimo": valor_minimo, "valorMaximo": valor_maximo,
     }, limite)
 
 
-async def buscar_contas(tipo=None, status=None, parceiro_id=None,
-                        vencimento_inicio=None, vencimento_fim=None, limite=LIMITE_PAGINA):
+async def buscar_contas(tipo: str | None = None, status: str | None = None,
+                        parceiro_id: int | None = None,
+                        vencimento_inicio: str | None = None,
+                        vencimento_fim: str | None = None,
+                        limite: int = LIMITE_PAGINA) -> dict:
     return await _listar("/contas", {
         "tipo": tipo, "status": status, "parceiroId": parceiro_id,
         "vencimentoInicio": vencimento_inicio, "vencimentoFim": vencimento_fim,
     }, limite)
 
 
+# ---------- validação local (a API continua sendo a validação autoritativa) ----------
+TIPOS_LANCAMENTO = ("RECEITA", "DESPESA")
+
+
+def _texto_obrigatorio(valor: Any, campo: str) -> str:
+    if not isinstance(valor, str) or not valor.strip():
+        raise ValueError(f"{campo}: texto obrigatório")
+    return valor.strip()
+
+
+def _valor_positivo(valor: Any) -> Decimal:
+    if isinstance(valor, bool):
+        raise ValueError("valor: número obrigatório")
+    try:
+        d = _decimal(valor)
+    except InvalidOperation:
+        raise ValueError("valor: número obrigatório") from None
+    if not d.is_finite() or d <= 0:
+        raise ValueError("valor: deve ser maior que zero")
+    if d.as_tuple().exponent < -2:
+        raise ValueError("valor: no máximo 2 casas decimais")
+    return d
+
+
+def _data_valida(valor: Any, campo: str, permitir_futura: bool = True) -> date:
+    try:
+        if not isinstance(valor, str) or len(valor) != 10:
+            raise ValueError
+        d = date.fromisoformat(valor)
+    except ValueError:
+        raise ValueError(f"{campo}: use uma data real no formato AAAA-MM-DD") from None
+    if not permitir_futura and d > date.today():
+        raise ValueError(f"{campo}: não pode ser futura")
+    return d
+
+
+def _validar_criar_lancamento(descricao: str, valor: float, tipo: str, categoria: str,
+                              data_lancamento: str, observacao: str | None = None) -> None:
+    _texto_obrigatorio(descricao, "descricao")
+    _texto_obrigatorio(categoria, "categoria")  # texto livre: o backend aceita outras
+    _valor_positivo(valor)
+    if tipo not in TIPOS_LANCAMENTO:
+        raise ValueError(f"tipo: use um de {', '.join(TIPOS_LANCAMENTO)}")
+    _data_valida(data_lancamento, "data_lancamento")
+    if observacao is not None and not isinstance(observacao, str):
+        raise ValueError("observacao: deve ser texto")
+
+
+def _validar_liquidar_conta(conta_id: int, data_pagamento: str | None = None) -> None:
+    if isinstance(conta_id, bool) or not isinstance(conta_id, int) or conta_id <= 0:
+        raise ValueError("conta_id: inteiro positivo obrigatório")
+    if data_pagamento is not None:
+        _data_valida(data_pagamento, "data_pagamento", permitir_futura=False)
+
+
 # ---------- ações (exigem confirmação do usuário) ----------
-async def criar_lancamento(descricao, valor, tipo, categoria, data_lancamento, observacao=None):
+async def criar_lancamento(descricao: str, valor: float, tipo: str, categoria: str,
+                           data_lancamento: str, observacao: str | None = None) -> Any:
+    _validar_criar_lancamento(descricao, valor, tipo, categoria, data_lancamento, observacao)
     return await nexo.post("/lancamentos", {
-        "descricao": descricao, "valor": valor, "tipo": tipo, "categoria": categoria,
-        "dataLancamento": data_lancamento, "observacao": observacao,
+        "descricao": descricao.strip(), "valor": valor, "tipo": tipo,
+        "categoria": categoria.strip(), "dataLancamento": data_lancamento,
+        "observacao": observacao,
     })
 
 
-async def liquidar_conta(conta_id, data_pagamento=None):
+async def liquidar_conta(conta_id: int, data_pagamento: str | None = None) -> Any:
+    _validar_liquidar_conta(conta_id, data_pagamento)
     # O backend exige a data e rejeita datas futuras; padrão = hoje
     return await nexo.post(f"/contas/{conta_id}/liquidacao",
                            {"dataPagamento": data_pagamento or date.today().isoformat()})
 
 
-def _schema(nome, descricao, props, obrigatorios=()):
+def _schema(nome: str, descricao: str, props: dict, obrigatorios: tuple | list = ()) -> dict:
     return {"type": "function", "function": {
         "name": nome, "description": descricao,
         "parameters": {"type": "object", "properties": props,
@@ -140,6 +217,7 @@ FERRAMENTAS = {
     },
     "criar_lancamento": {
         "funcao": criar_lancamento, "requer_confirmacao": True,
+        "validador": _validar_criar_lancamento,
         "schema": _schema(
             "criar_lancamento", "Cria um novo lançamento.",
             {"descricao": {"type": "string"}, "valor": {"type": "number", "description": "> 0"},
@@ -151,6 +229,7 @@ FERRAMENTAS = {
     },
     "liquidar_conta": {
         "funcao": liquidar_conta, "requer_confirmacao": True,
+        "validador": _validar_liquidar_conta,
         "schema": _schema(
             "liquidar_conta",
             "Liquida uma conta PENDENTE (gera o lançamento correspondente). "
@@ -160,11 +239,27 @@ FERRAMENTAS = {
 }
 
 
-def schemas():
+def schemas() -> list[dict]:
     return [f["schema"] for f in FERRAMENTAS.values()]
 
 
-async def executar(nome, args):
+def validar(nome: str, args: dict) -> dict | None:
+    """Valida os argumentos de ações que gravam, ANTES de pedir confirmação ao usuário.
+
+    Devolve um dict de erro, ou None se estiver tudo certo (ou se não houver validador).
+    """
+    ferramenta = FERRAMENTAS.get(nome)
+    validador: Callable[..., None] | None = ferramenta.get("validador") if ferramenta else None
+    if validador is None:
+        return None
+    try:
+        validador(**args)
+    except (TypeError, ValueError) as e:
+        return {"erro": "argumentos_invalidos", "detalhe": str(e)}
+    return None
+
+
+async def executar(nome: str, args: dict) -> Any:
     ferramenta = FERRAMENTAS.get(nome)
     if not ferramenta:
         return {"erro": "ferramenta_desconhecida", "detalhe": nome}

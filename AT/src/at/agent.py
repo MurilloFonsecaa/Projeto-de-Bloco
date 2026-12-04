@@ -2,6 +2,8 @@
 import json
 from datetime import date
 
+from openai import AsyncOpenAI
+
 from . import tools
 
 MAX_ITERACOES = 8
@@ -26,7 +28,7 @@ def _confirmar(nome: str, args: dict) -> bool:
     return input("Confirmar? (s/n) ").strip().lower() == "s"
 
 
-async def responder(client, modelo: str, historico: list) -> str:
+async def responder(client: AsyncOpenAI, modelo: str, historico: list[dict]) -> str:
     """Processa uma pergunta (já adicionada ao histórico) e devolve a resposta final."""
     for _ in range(MAX_ITERACOES):
         resp = await client.chat.completions.create(
@@ -47,7 +49,10 @@ async def responder(client, modelo: str, historico: list) -> str:
                              "detalhe": chamada.function.arguments}
             else:
                 ferramenta = tools.FERRAMENTAS.get(nome)
-                if ferramenta and ferramenta["requer_confirmacao"] and not _confirmar(nome, args):
+                erro_validacao = tools.validar(nome, args)
+                if erro_validacao:  # não pede confirmação de algo que seria rejeitado
+                    resultado = erro_validacao
+                elif ferramenta and ferramenta["requer_confirmacao"] and not _confirmar(nome, args):
                     resultado = "usuário recusou"
                 else:
                     resultado = await tools.executar(nome, args)
@@ -59,7 +64,7 @@ async def responder(client, modelo: str, historico: list) -> str:
     return "Não consegui concluir dentro do limite de iterações. Tente reformular a pergunta."
 
 
-async def conversar(client, modelo: str) -> None:
+async def conversar(client: AsyncOpenAI, modelo: str) -> None:
     historico = [{"role": "system", "content": prompt_sistema()}]
     print("Agente Nexo — digite 'sair' para encerrar.")
     while True:

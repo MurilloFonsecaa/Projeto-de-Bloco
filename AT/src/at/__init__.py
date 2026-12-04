@@ -1,2 +1,1 @@
-def main() -> None:
-    print("Hello from at!")
+"""Agente financeiro de terminal para o backend Nexo. Ponto de entrada: at.main:main."""
